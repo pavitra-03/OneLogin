@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ONELOGIN_BASE_URL="${ONELOGIN_BASE_URL:-https://api.us.onelogin.com}"
+EVENT_TYPE_ID="${ONELOGIN_EVENT_TYPE_ID:-13}"
+EVENT_COUNT="${ONELOGIN_EVENT_COUNT:-9}"
+
+if ! [[ "$EVENT_COUNT" =~ ^[0-9]+$ ]] || (( EVENT_COUNT < 8 || EVENT_COUNT > 10 )); then
+  echo "Error: EVENT_COUNT must be between 8 and 10 (got: ${EVENT_COUNT})" >&2
+  exit 1
+fi
+
+RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_RUN_ID:-local}"
+
+for i in $(seq 1 "$EVENT_COUNT"); do
+  TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  MSG="Daily OneLogin test event ${i}/${EVENT_COUNT} (run=${RUN_STAMP}, ts=${TS})"
+
+  XML_PAYLOAD=$(cat <<EOF
+<event>
+  <event-type-id>${EVENT_TYPE_ID}</event-type-id>
+  <custom-message>${MSG}</custom-message>
+</event>
+EOF
+)
+
+  curl --silent --show-error --fail --location \
+    --request POST "${ONELOGIN_BASE_URL}/api/v1/events.xml" \
+    --header "Content-Type: application/xml" \
+    --data "${XML_PAYLOAD}"
+
+  echo "Sent event ${i}/${EVENT_COUNT}: ${MSG}"
+  sleep 1
+done
