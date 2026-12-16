@@ -1,12 +1,46 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ONELOGIN_BASE_URL="${ONELOGIN_BASE_URL:-https://api.us.onelogin.com}"
+: "${ONELOGIN_BASE_URL:?ONELOGIN_BASE_URL is required (e.g. https://api.us.onelogin.com)}"
+: "${ONELOGIN_CLIENT_ID:?ONELOGIN_CLIENT_ID is required}"
+: "${ONELOGIN_CLIENT_SECRET:?ONELOGIN_CLIENT_SECRET is required}"
+
+BASE_URL="${ONELOGIN_BASE_URL%/}"
 EVENT_TYPE_ID="${ONELOGIN_EVENT_TYPE_ID:-13}"
 EVENT_COUNT="${ONELOGIN_EVENT_COUNT:-9}"
 
+if ! [[ "$EVENT_TYPE_ID" =~ ^[0-9]+$ ]]; then
+  echo "Error: ONELOGIN_EVENT_TYPE_ID must be a positive integer (got: ${EVENT_TYPE_ID})" >&2
+  exit 1
+fi
+
 if ! [[ "$EVENT_COUNT" =~ ^[0-9]+$ ]] || (( EVENT_COUNT < 8 || EVENT_COUNT > 10 )); then
   echo "Error: EVENT_COUNT must be between 8 and 10 (got: ${EVENT_COUNT})" >&2
+  exit 1
+fi
+
+TOKEN_RESP_FILE="$(mktemp)"
+TOKEN_HTTP_CODE=$(curl --silent --show-error --location \
+  --output "$TOKEN_RESP_FILE" \
+  --write-out "%{http_code}" \
+  --request POST "${BASE_URL}/auth/oauth2/v2/token" \
+  --header "Content-Type: application/json" \
+  --header "Authorization: client_id:${ONELOGIN_CLIENT_ID}, client_secret:${ONELOGIN_CLIENT_SECRET}" \
+  --data '{"grant_type":"client_credentials"}')
+
+if [[ "$TOKEN_HTTP_CODE" -lt 200 || "$TOKEN_HTTP_CODE" -ge 300 ]]; then
+  echo "Token request failed with HTTP ${TOKEN_HTTP_CODE}:" >&2
+  cat "$TOKEN_RESP_FILE" >&2
+  echo "" >&2
+  rm -f "$TOKEN_RESP_FILE"
+  exit 1
+fi
+
+ACCESS_TOKEN=$(jq -r '.access_token // empty' "$TOKEN_RESP_FILE")
+rm -f "$TOKEN_RESP_FILE"
+
+if [[ -z "$ACCESS_TOKEN" ]]; then
+  echo "Error: Empty access_token returned by OneLogin" >&2
   exit 1
 fi
 
@@ -24,11 +58,28 @@ for i in $(seq 1 "$EVENT_COUNT"); do
 EOF
 )
 
-  curl --silent --show-error --fail --location \
-    --request POST "${ONELOGIN_BASE_URL}/api/v1/events.xml" \
+  EVENT_RESP_FILE="$(mktemp)"
+  EVENT_HTTP_CODE=$(curl --silent --show-error --location \
+    --output "$EVENT_RESP_FILE" \
+    --write-out "%{http_code}" \
+    --request POST "${BASE_URL}/api/v1/events.xml" \
+    --header "Authorization: bearer ${ACCESS_TOKEN}" \
     --header "Content-Type: application/xml" \
-    --data "${XML_PAYLOAD}"
+    --data "${XML_PAYLOAD}")
 
+  echo "Event ${i}/${EVENT_COUNT} HTTP status: ${EVENT_HTTP_CODE}"
+  if [[ -s "$EVENT_RESP_FILE" ]]; then
+    cat "$EVENT_RESP_FILE"
+    echo ""
+  fi
+
+  if [[ "$EVENT_HTTP_CODE" -lt 200 || "$EVENT_HTTP_CODE" -ge 300 ]]; then
+    echo "Failed on event ${i}/${EVENT_COUNT} with HTTP ${EVENT_HTTP_CODE}" >&2
+    rm -f "$EVENT_RESP_FILE"
+    exit 1
+  fi
+
+  rm -f "$EVENT_RESP_FILE"
   echo "Sent event ${i}/${EVENT_COUNT}: ${MSG}"
   sleep 1
 done
