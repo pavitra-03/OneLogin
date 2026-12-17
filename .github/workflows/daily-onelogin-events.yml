@@ -29,4 +29,4 @@ jobs:
           ONELOGIN_CLIENT_SECRET: ${{ secrets.ONELOGIN_CLIENT_SECRET }}
           EVENTS_PER_RUN: "5"
           DELAY_SECONDS: "5"
-        run: python generate_daily_events.py
+        run: python generate_events.py
